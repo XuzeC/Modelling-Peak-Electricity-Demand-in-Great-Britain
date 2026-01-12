@@ -1,0 +1,268 @@
+---
+title: "Modelling Peak Electricity Demand in Great Britain"
+author: "Xuze Chen s2313052"
+output:
+  html_document:
+    number_sections: no
+  pdf_document:
+    number_sections: no
+header-includes:
+  - \newcommand{\bm}[1]{\boldsymbol{#1}}
+  - \newcommand{\mat}[1]{\begin{bmatrix}#1\end{bmatrix}}
+---
+
+```{r setup, include = FALSE}
+# Modify this setup code chunk to set options
+# or add extra packages etc if needed.
+# See the project instructions for more details
+# on what code to show, and where/how.
+
+# Set default code chunk options
+knitr::opts_chunk$set(
+  echo = TRUE,
+  eval = TRUE,
+  message = FALSE,  # suppress library loading messages
+  warning = FALSE, #suppress warnings globally
+  results = 'hide' 
+)
+
+
+suppressPackageStartupMessages(library(tidyverse))
+theme_set(theme_bw())
+
+# To give the same random number sequence every time the document is knited,
+# making it easier to discuss the specific numbers in the text:
+set.seed(12345L)
+```
+
+```{r code=readLines("code.R"), eval=TRUE, echo=FALSE}
+# Do not change this code chunk
+# Load function definitions
+source("code.R")
+```
+
+
+# Introduction
+
+To support NESO’s long-term electricity planning, we developed a series of interpretable regression models to predict daily peak electricity demand in Great Britain using winter-season data. We integrated historical peak demand records with corresponding weather variables and calendar information to identify key drivers of electricity use. Building on exploratory visualizations, we iteratively formalized observed patterns—such as non-linear temperature effects, thermal inertia, and demand autocorrelation—into progressively refined models. The final model achieves strong predictive accuracy (CV R² = 0.91, RMSE = 1515 MW), while preserving physical plausibility. Our findings highlight both statistical gains and operational trade-offs, laying the foundation for scenario-based forecasting in subsequent sections.
+
+# Data description and exploratory analysis
+
+Two datasets are used in the analysis. The first data is SCS_demand_modelling.csv. It provides daily data from 1991 to 2014. It includes electricity demand, weather variables, and time indicators including year, wdayindex, and monthindex. These variables form the core of the modeling framework. The second data is SCS_hourly_temp.csv. It records hourly temperature values. This dataset was not directly used in the regression models. However, it remains useful for constructing additional temperature-based indicators, such as daily minimum and maximum temperatures or average afternoon temperature.
+
+During the preprocessing stage, initial steps involved checking for missing data points and ensuring completeness. Adjustments were made to handle categorical information like weekday indicators and monthly indices by converting them into discrete categories, which simplifies how the model interprets time-related patterns. Additionally, historical demand values from prior time points (lag_demand_1, lag_demand_2, lag_demand_3) were introduced—to put it simply, this helps capture how past consumption trends might influence current demand levels, thereby improving the model’s ability to predict future usage.
+
+```{r fig.width=8, fig.height=6, echo=FALSE}
+plot_temp_vs_demand()
+```
+
+The plot Scatterplot of Demand vs Temperature displays the relationship between temperature and peak electricity demand. Each point represents a single day, with temperature on the x-axis and demand on the y-axis. A smooth trend line is added to highlight the overall pattern. The relationship is non-linear. As temperature falls, demand rises. The increase is especially sharp below 5°C. This pattern reflects higher heating usage in colder weather. On warmer days, demand tends to stabilize or even decrease slightly, likely due to reduced need for heating. The plot suggests that temperature is a strong driver of electricity demand in winter. However, the relationship is not linear. Simple linear models may miss these effects unless temperature is transformed or modeled with higher-order terms.
+
+```{r fig.width=9, fig.height=6, echo=FALSE}
+plot_yearly_trend
+```
+
+This plot shows the average electricity demand trends for five winter months in Great Britain from 1991 to 2015. January consistently has the highest demand, typically 3000–5000 MW higher than other months, while March shows the lowest. There is a clear upward trend from the early 1990s to around 2005, likely reflecting population growth or increased economic activity. A notable drop around 2008–2009 coincides with the financial crisis and possibly improved energy efficiency. November displays the most stable demand, and the gap between November and December narrows in later years, suggesting changing consumption patterns during the holiday season.
+
+```{r fig.width=9, fig.height=10, echo=FALSE}
+plot_pairwise_corr
+```
+
+Finally, the Pairwise Plots and Correlation Matrix displays pairwise comparisons among four important variables. It includes demand_gross, temp, wind, and solar_S. The diagonal panels show the distribution of each variable. Peak demand is right-skewed, with most values between 40,000 and 55,000 MW. Temperature has a unimodal, near-normal distribution centered around 5°C. Wind and solar capacity factors are highly skewed toward zero, with few high values. The scatterplots in the lower triangle illustrate how each pair of variables relates visually, revealing potential non-linear associations. For instance, the plot of temperature versus demand shows a wide spread, suggesting that temperature effects on demand may not be linear. The upper triangle reports Pearson correlation coefficients, with asterisks marking statistical significance. The strongest correlation is between temperature and wind, and it is 0.346. It indicates that warmer days tend to be windier. Demand is negatively correlated with temperature, which is consistent with higher usage during colder days. The correlation between demand and solar output is also negative, suggesting slightly lower net demand when solar generation increases. Other relationships, such as between demand and wind or wind and solar, are weak and not statistically significant. These results help justify using non-linear transformations for temperature in the regression model and suggest that wind and solar may require interaction terms or careful interpretation.
+
+# Model fitting and cross-validation results
+
+## 3.1 Model fitting Result
+
+```{r echo=FALSE, message=FALSE, warning=FALSE,results='asis'}
+model_comparison_df %>%
+  knitr::kable(digits = 4, caption = "Model fitting Result") %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Building on the exploratory findings in Section 2, we transitioned from visual analysis to formal regression modeling with the aim of quantifying the main factors influencing electricity demand. Each model was carefully designed to reflect a specific trend observed during our analysis or to test a hypothesis grounded in how electricity is typically used.
+
+Our starting point, Model 0, acts as a baseline by including basic weather variables—temperature, wind, and solar—as well as simple calendar effects like month and weekday. While this straightforward setup gives us a cross-validated RMSE of 3739.9 MW and an R² of 0.464, it only captures a modest portion of the variation in peak demand. It sets a useful benchmark, but also highlights the need for a more refined approach. One key limitation is that it doesn’t account for longer-term changes in demand over the years, which leads us to the next stage in our modeling.
+
+Following the project's recommendation to account for "year effect", Model 1 adds a categorical year variable to capture structural shifts that aren’t explained by weather or calendar effects alone. This helps account for broader influences like the post-2008 economic recovery, changes in energy policy (such as efficiency regulations), and the gradual shift toward electric heating. Adding this year effect leads to a substantial improvement—RMSE drops by more than 35%, and R² rises to 0.77—highlighting how important it is to consider the broader annual context. 
+
+Based on the U-shaped relationship between temperature and demand seen in our exploratory analysis, Model 2 introduces a quadratic temperature term. Although the improvement over Model 1 is relatively small (an increase of just 0.006 in R²), the adjustment brings the model more in line with physical reality: electricity demand tends to rise at both temperature extremes—lower temperatures drive heating demand, while higher ones can increase cooling needs. Including the squared term also helps reduce bias in the model’s predictions, especially on the coldest and warmest days.
+
+Model 3 puts the idea of thermal inertia into practice—an effect we noticed during cold spells when demand remained elevated over several days. To capture this, we introduced the Thermal Equivalence (TE) variable, adapted from NESO’s methodology, which summarizes recent temperature exposure across multiple days. Adding TE brought the RMSE down to its lowest point so far (2353.9 MW) and pushed R² up to 0.786. This approach allows the model to account for lingering heating demand without relying on multiple lagged temperature terms, helping keep the model relatively simple and focused.
+
+Model 4 was constructed to explore whether a late-afternoon temperature variable (TO) could serve as a better alternative to TE, as prompted by the question: “Is there a better alternative to TE?” While TO aligns with the timing of peak load and is physically intuitive, its inclusion introduced multicollinearity (VIF > 7) and led to a slight reduction in model performance—R² decreased from 0.786 to 0.778, and RMSE increased. These results suggest that TO doesn’t offer a clear advantage over TE.
+
+Model 5 was developed in direct response to one of the project’s guiding principles: “past demand is a good indication of the future.” The autocorrelation observed in EDA—especially the persistence over 1–3 day lags—suggested that short-term memory effect played a substantial role.  To capture this, we added lagged demand and temperature terms. The results were striking: RMSE dropped to 1515.2 MW and cross-validated R² rose to 0.911, marking a 59% improvement over the baseline. Model 5 also outperformed all previous versions in terms of AIC and other prediction metrics. 
+
+Together, these models reflect a step-by-step progression from intuitive patterns to structured, statistically grounded hypotheses. At each stage, enhancements were driven not just by improvements in performance metrics, but also by how well the model captured the real-world dynamics of electricity use—both physical and behavioral. This approach led to a final model (Model 5) with strong predictive power, which we further evaluate in the next section by examining how its accuracy holds up across different seasons and months.
+
+
+# 3.2 Monthly Cross-Validation of Model Performance
+
+```{r echo=FALSE, message=FALSE, warning=FALSE,fig.width=10}
+cv_mse_df$month_name <- factor(cv_mse_df$monthindex_num,
+                               levels = 1:5,
+                               labels = c("Jan", "Feb", "Mar", "Nov", "Dec"))
+
+cv_mse_long <- melt(cv_mse_df, id.vars = c("monthindex_num", "month_name"),
+                    variable.name = "Model", value.name = "MSE")
+ggplot(cv_mse_long, aes(x = month_name, y = MSE, color = Model, group = Model)) +
+  geom_line(linewidth = 1.5) +
+  geom_point(size = 2) +
+  labs(title = "Cross-Validation MSE by Month",
+       x = "Month Index",
+       y = "Mean Squared Error",
+       color = "Model") +
+  theme_minimal(base_size = 14) +
+  theme(legend.text = element_text(size = 8),  
+        legend.title = element_text(size = 9), 
+        plot.title = element_text(size = 16))  
+```
+
+```{r mean_mse_table, echo=FALSE, message=FALSE, warning=FALSE, results='asis'}
+kbl(mean_mse_df, caption = "<b>Mean MSE across Months</b>") %>%
+  kable_styling(full_width = FALSE, position = "center", latex_options = "hold_position") %>%
+  column_spec(1:2, width = "10.5cm")
+```
+
+Based on the RMSE, R² and AIC metrics, we determined that Model 5 had the strongest overall performance, which we now checked for temporal consistency through cross-validation grouped by calendar month. This step is in line with the recommendation in the project brief to consider model performance during more challenging seasonal periods (e.g. peak winter or transitional periods such as March) in addition to average performance.
+
+To do this, we used a leave-one-month-out cross-validation approach. For each test month (e.g. January), the model is trained on the remaining eleven months and evaluated on the excluded month. This setup reflects a realistic forecasting scenario where planners need to predict demand in an upcoming month using only past data. It also helps prevent temporal leakage—an important consideration when using lagged variables like previous demand or temperature.
+
+Figure “Cross-Validation MSE by Month” shows the Mean Squared Error (MSE) for six models—Baseline (M0) and Improved1 through Improved5—across five representative months: January (1), February (2), March (3), November (4), and December (5).
+
+While all improved models outperform the baseline (M0), prediction accuracy is not consistent across months. January, March, and December are notably harder to model, likely due to cold weather, sudden demand spikes, and holiday-related variability. This uneven performance highlights the importance of evaluating models under seasonal stress.
+
+The baseline model (M0) performs especially poorly in March (31.7M MSE) and December (28.1M MSE), indicating a limited ability to handle seasonal variation.
+
+Model 1 improves overall accuracy with the inclusion of year effects, but shows instability in February and still struggles in March and December.
+
+Model 3, which adds Thermal Equivalence (TE), performs strongly in January and February, suggesting it captures latent heating demand, but still records high errors in March and December.
+
+Model 5 consistently achieves the lowest MSEs across all five months, with especially strong improvements in colder periods. Compared to the baseline, it reduces monthly error by over 75% in January, February, November, and December, and by nearly 70% in March. These results confirm that Model 5 not only excels on average but remains robust during the most operationally challenging months.
+
+These results strengthen the case for Model 5—not only does it perform well on average, but it also holds up across different seasonal conditions, meeting one of the project’s key goals: reliable performance under varying temporal pressures.
+
+That said, there are a few caveats to keep in mind. Because Model 5 relies on lagged variables, some early days in each test month are dropped from the evaluation. This slightly reduces the sample size, which is more noticeable in shorter months like February.
+
+Also, while strong cross-validated MSE results are promising, they don’t tell the full story. It’s still possible that the model makes consistent errors under specific conditions—for example, during extreme cold snaps or around daily peak hours. To address this, we move next to a closer look at the model’s residuals. This diagnostic step will help us determine whether the remaining prediction errors are mostly random, or if there are patterns that could signal underlying weaknesses—an essential check before using the model in real-world forecasting.
+
+## Peak-Day Error Metrics
+
+To complement the month-level cross-validation in Section 3.2, we also examined how the models behave on the highest-demand days. Using the leave-one-month-out predictions, we selected the top 10% of days by actual demand and computed three metrics on this subset: a peak-day mean absolute percentage error (MAPE), a one-sided “underestimation bias” that averages only under-forecasts (where observed demand exceeds the prediction), and the overall cross-validated RMSE on the full sample.
+
+Compared with the baseline model, Model 5 achieves both lower peak-day MAPE and a markedly smaller underestimation bias, while preserving the RMSE gains already seen in Section 3.1. Operationally, this means that on the days when the system is under the greatest stress, the model not only predicts more accurately on average but is also less likely to miss the peak on the wrong side. This peak-focused view reinforces our choice of Model 5 as the preferred specification for NESO’s winter planning, because it directly targets the downside risk associated with under-forecasting extreme demand.
+
+# 3.3 Residual Diagnostics
+
+```{r residual_diagnostics, fig.width=12, fig.height=10, message=FALSE, warning=FALSE, echo=FALSE}
+plot_residual_diagnostics_gg(models[["Model 5 Improved"]])
+```
+
+Before using Model 5 for scenario-based simulations, we conducted residual diagnostics to evaluate its overall fit and identify any potential issues with the underlying assumptions. The Residuals vs Fitted plot shows no noticeable curvature or funnel shape, suggesting that the model handles non-linear relationships reasonably well and doesn’t exhibit strong signs of heteroskedasticity.
+
+The Q–Q plot shows some deviation from normality in the upper tail, driven by a handful of extreme observations. The most prominent outlier is point 1662, which also emerges as the most influential case in the Cook’s distance plot. A few other points—such as 1414 and 2418—show moderate influence, but none exceed conventional thresholds for concern. These data points likely correspond to genuine winter peak events rather than anomalies or errors, and reflect operational stress scenarios rather than model misfit.
+
+The Scale–Location plot further supports the model’s adequacy, showing roughly constant variance across the range of fitted values. No major patterns or variance instability are observed.
+
+Taken together, these diagnostics suggest that Model 5 meets the core assumptions of linear regression and behaves reliably across most of the dataset. However, the tail deviations and influential points indicate that some caution is warranted when using the model to forecast under extreme conditions—such as cold-weather peaks or unusually high demand days.
+
+With this foundation in place, we now turn to simulating winter peak demand under historical weather scenarios to evaluate how well Model 5 performs under climate-driven stress tests.
+
+# 3.4 Simulating the 2013-14 Winter Demand Under Historical Weather Conditions
+
+```{r fig.mod5_q4, echo=FALSE, message=FALSE, warning=FALSE}
+max_row5 <- results_mod5[which.max(results_mod5$max_demand), ]
+min_row5 <- results_mod5[which.min(results_mod5$max_demand), ]
+plot_mod5_q4 <- ggplot(results_mod5, aes(x = swapped_year, y = max_demand, group = 1)) +
+  geom_line(color = "#1f78b4", size = 1.2) +                             
+  geom_point(size = 2, color = "#1f78b4") +                             
+  geom_point(data = max_row5, aes(x = swapped_year, y = max_demand), 
+             color = "red", size = 3) +                                  
+  geom_point(data = min_row5, aes(x = swapped_year, y = max_demand), 
+             color = "red", size = 3) +                                   
+  geom_text(data = max_row5, aes(label = round(max_demand)), 
+            vjust = -1.5, size = 3, color = "red") +                  
+  geom_text(data = min_row5, aes(label = round(max_demand)), 
+          vjust = 1.5, size = 3, color = "red") +                     
+  geom_hline(yintercept = observed_peak_mod5, linetype = "dashed", 
+             color = "red") +                                          
+  annotate("text", x = 7, y = observed_peak_mod5 - 50, 
+           label = paste0("Observed peak = ", round(observed_peak_mod5)),
+           color = "red", size = 3, fontface = "italic") +      
+  labs(
+    title = "Peak Demand for 2013/14 under Historical Weather (Mod5)",
+    x = "Historical Winter Year", 
+    y = "Max Predicted Demand (MW)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  ) +
+  scale_y_continuous(labels = scales::comma,
+                   limits = c(min(results_mod5$max_demand) - 50, 
+                              max(results_mod5$max_demand) + 150))
+plot_mod5_q4
+```
+
+With Model 5 Improved validated through both cross-validation and residual analysis, we next explore how it performs under different historical weather conditions. In particular, we simulate how peak demand in winter 2013/14 might have changed if it had experienced the weather patterns of earlier winters.
+
+Model 5 Improved integrates key meteorological inputs—temperature, wind, solar radiation—as well as three lagged demand terms, allowing it to account for both weather effects and short-term demand persistence. To run these simulations, we held the lagged demand values from 2013/14 constant and swapped in historical weather sequences from past winters, using Day Sequence Numbers (DSN) to retain the within-season structure of each year’s weather. This setup isolates the impact of meteorological variation while keeping other factors stable.
+
+The simulated peak demand outcomes range from 51,543 MW to 52,018 MW, with most values clustering close to the actual observed peak of 51,790 MW in 2013/14. This tight distribution suggests that, under the current setup, the model’s forecasts are heavily influenced by the fixed lagged demand terms, which limit its ability to fully respond to more extreme or unusual weather inputs.
+
+Even though this method ensures consistency, it probably understates the full extent of weather-driven variability. To get a better feel for how the model behaves under more extreme conditions, we test another simulation approach in the next section that allows for more variability in both weather and demand dynamics. 
+
+```{r fig.mod3_q4, echo=FALSE, message=FALSE, warning=FALSE}
+max_row <- results_mod3[which.max(results_mod3$max_demand), ]
+min_row <- results_mod3[which.min(results_mod3$max_demand), ]
+ggplot(results_mod3, aes(x = swapped_year, y = max_demand, group = 1)) +
+  geom_line(color = "#1f78b4", size = 1.2) +
+  geom_point(size = 2, color = "#1f78b4") +
+  geom_point(data = max_row, aes(x = swapped_year, y = max_demand), color = "red", size = 3) +
+  geom_point(data = min_row, aes(x = swapped_year, y = max_demand), color = "red", size = 3) +
+  geom_text(data = max_row, aes(label = round(max_demand)), vjust = -1, size = 4, color = "red") +
+  geom_text(data = min_row, aes(label = round(max_demand)), vjust = -1, size = 3, color = "red") +
+  geom_hline(yintercept = observed_peak, linetype = "dashed", color = "red") +
+  annotate("text", x = 7, y = observed_peak + 200, label = paste0("Observed peak = ", round(observed_peak)), 
+           color = "red", size = 4, fontface = "italic") +
+  labs(
+    title = "Simulated Peak Demand for 2013/14 under Historical Weather",
+    x = "Historical Winter Year", y = "Max Predicted Demand (MW)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_y_continuous(labels = scales::comma)
+```
+
+To understand why Model 5’s forecasts showed little weather sensitivity, we explored a different approach using Model 3. Model 3 again included all of the same weather-related variables, but omitted all lagged demand terms. This design made it is easier to asses to the model’s sensitivity to change in weather. In other words, it did not confine itself to real historical demands at any time t. 
+
+In this simulation we “created” counterfactual 2013/14 winters by randomly drawing winter days from different years: we randomly replaced each day Sequence Numbers (DSNs) for 2013/14 with DSNs and full winter weather sequences from different years before performing the predictions. Model 5 would keep the demand at time t fixed and only change the weather input. In contrast, in Model 3, we could create fully synthetic winters and “create” demands conditional on temperature, wind and solar directly driving them given we didn’t use any historical memory.
+
+The results show a wider spread of simulated peaks, ranging from 49,497 MW to 50,382 MW. Notably, all of these values fall well below the actual 2013/14 peak of 51,790 MW, highlighting a key limitation: without lagged demand, Model 3 lacks the ability to account for autocorrelation and buildup in demand over time. While this makes the model more responsive to individual weather patterns, it also leads to systematic underestimation of actual peak loads.
+
+This will make our model more responsive to specific weather conditions but will consistently underestimate actual peak loads. We learn that this process of systematically underestimating peak loads can give us a view into how simple models that ignore temporal dynamics behave. We know that to accurately estimate peak loads, such models would need to have lagged terms included in them, similar to Model5.
+
+# Conslusion
+
+Our analysis began with extensive data pre-processing and exploratory visualisation to identify key weather demand patterns and guide our model development strategy. We constructed and compared a series of linear regression models, incorporating weather covariates (e.g. wind, sun, temperature), temporal effects (e.g. day of week, month, year) and finally lagged demand values to improve prediction accuracy.
+
+The final recommended model, Model 5, was selected for its strong performance across cross-validation metrics and its ability to reflect temporal dependencies via lagged demand terms. Its integration of squared temperature (I(temp^2)) and TE further captured non-linear and delayed thermal effects on electricity consumption. This formulation effectively explained demand variation across months and years, with the lowest average monthly forecast error and highest adjusted R² of all models.
+
+While Model 5 offers improved forecasting capability, its use of an autoregressive structure raises concerns about forecast stability, particularly under novel weather or behavioural regimes. Furthermore, its simulation results under historical weather scenarios were not fully consistent with the observed 2013/14 peak, suggesting underestimation under certain weather shocks. This motivated the comparative analysis using model 3 in section 3.4.
+
+The selected covariates, in particular TE, solar_S and lagged demand, proved essential in capturing short and medium term variability. However, the reliance on past demand implies that the model assumes consistent system behaviour - a limitation in the context of energy transitions such as heating electrification. NESO should be cautious in extrapolating these patterns to radically different futures.
+
+Despite its limitations, this model provides a valuable and interpretable basis for NESO's winter peak planning. With regular recalibration and scenario-based extensions, it can support safe, cost-effective long-term system development.
+
+
+
+
+# Code Appendix
+
+Include here all the code used in your analysis. Ensure that the code is well-commented so it is easy to follow and reuse.
+
+```{r code=readLines("code.R"), eval=FALSE, echo=TRUE}
+# Do not change this code chunk
+```
+
